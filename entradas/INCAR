@@ -18,3 +18,4 @@ NSW     = 0 ; IBRION = -1
 LREAL   = .FALSE.
 LWAVE   = .FALSE. ; LCHARG = .FALSE.
 NCORE   = 1 ; KPAR = 1
+NBANDS  = 24

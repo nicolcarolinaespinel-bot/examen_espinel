@@ -1,0 +1,19 @@
+# Licencia: no se sube
+POTCAR
+# Salidas pesadas de VASP (regenerables)
+WAVECAR
+CHGCAR
+CHG
+vasprun.xml
+vaspout.h5
+*.h5
+OUTCAR
+CONTCAR
+EIGENVAL
+DOSCAR
+PROCAR
+XDATCAR
+PCDAT
+REPORT
+IBZKPT
+WAVEDER
