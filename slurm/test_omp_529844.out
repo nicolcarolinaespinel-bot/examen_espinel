@@ -1,0 +1,4 @@
+Cpus_allowed_list:	23-24,59-60
+v0_1hilo  407.328 s
+v1_actual  785.051 s
+v2_blas1  224.825 s
