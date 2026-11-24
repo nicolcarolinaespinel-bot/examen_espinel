@@ -27,6 +27,7 @@ EOF
 
 cd $DIR
 echo "Nodo: $SLURM_NODELIST  Malla: ${N}x${N}x1  Inicio: $(date)"
+grep Cpus_allowed_list /proc/self/status
 TIMEFORMAT='%R'
-{ time mpirun -np $SLURM_NTASKS vasp_std > vasp.log 2>&1 ; } 2> time.log
+{ time mpirun --bind-to none -np $SLURM_NTASKS vasp_std > vasp.log 2>&1 ; } 2> time.log
 echo "Fin: $(date)"
