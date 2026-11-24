@@ -1,0 +1,3 @@
+Modo=omp p=16 rep=1 Nodo=granado-compute-16 NP=1 OMP=16 Inicio=Tue Nov 24 10:17:14 -05 2026
+Cpus_allowed_list:	1-2,16-17,26-29,37-38,52-53,62-65
+slurmstepd: error: *** JOB 529751 ON granado-compute-16 CANCELLED AT 2026-11-24T10:59:44 ***
