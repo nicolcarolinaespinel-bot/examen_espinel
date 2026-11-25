@@ -1,0 +1,21 @@
+SYSTEM  = Fe2Br2O monolayer, checkerboard AFM, PBE+U
+ISTART  = 0 ; ICHARG = 2
+ENCUT   = 350
+PREC    = Accurate
+EDIFF   = 1E-6
+ALGO    = Normal
+NELM    = 100
+ISMEAR  = 0 ; SIGMA = 0.05
+ISPIN   = 2
+MAGMOM  = 4 -4 3*0
+LDAU     = .TRUE.
+LDAUTYPE = 2
+LDAUL    = 2 -1 -1
+LDAUU    = 4.0 0 0
+LDAUJ    = 0 0 0
+LMAXMIX  = 4
+NSW     = 0 ; IBRION = -1
+LREAL   = .FALSE.
+LWAVE   = .FALSE. ; LCHARG = .FALSE.
+NCORE   = 1 ; KPAR = 1
+NBANDS  = 24
