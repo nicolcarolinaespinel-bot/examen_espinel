@@ -1,0 +1,3 @@
+Modo=omp2 p=1 rep=1 Nodo=granado-compute-17 NP=1 OMP=1 Inicio=Tue Nov 24 12:45:14 -05 2026
+Cpus_allowed_list:	8,44
+Fin=Tue Nov 24 13:08:02 -05 2026

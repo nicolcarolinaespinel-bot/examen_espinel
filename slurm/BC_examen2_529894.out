@@ -1,0 +1,3 @@
+Tarea=B1_debil caso=p24 rep=1 Nodo=granado-compute-17 NP=24 OMP=1 Inicio=Tue Nov 24 17:35:42 -05 2026
+Cpus_allowed_list:	6-17,42-53
+Fin=Tue Nov 24 18:20:47 -05 2026

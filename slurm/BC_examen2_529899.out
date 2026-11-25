@@ -1,0 +1,3 @@
+Tarea=C2_encut caso=E550 rep=1 Nodo=granado-compute-17 NP=1 OMP=1 Inicio=Tue Nov 24 19:54:26 -05 2026
+Cpus_allowed_list:	1,37
+Fin=Tue Nov 24 20:14:57 -05 2026
