@@ -1,0 +1,3 @@
+Tarea=B2_V2 caso=4x6 rep=2 NP=4 OMP=6 Nodo=granado-compute-17 Inicio=Tue Nov 24 23:01:33 -05 2026
+Cpus_allowed_list:	18-29,54-65
+Fin=Tue Nov 24 23:05:32 -05 2026
