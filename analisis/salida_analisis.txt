@@ -1,0 +1,91 @@
+======================================================================
+PARTE A - Escalamiento fuerte
+======================================================================
+
+MPI:  fraccion serial ajustada f = 0.246  ->  S(inf) = 4.1
+  E(p) < 0.5 a partir de p = 4
+    p  t medio (s)  desv (s)  n      S      E
+    1       1378.3       6.1  3   1.00   1.00
+    2       1295.7     169.1  3   1.06   0.53
+    4        716.5      40.7  2   1.92   0.48
+    8        431.0       8.4  3   3.20   0.40
+   12        332.5      55.0  3   4.14   0.35
+   16        339.7      55.2  3   4.06   0.25
+   24        246.8      32.1  3   5.58   0.23
+
+OpenMP:  fraccion serial ajustada f = 0.557  ->  S(inf) = 1.8
+  E(p) < 0.5 a partir de p = 4
+    p  t medio (s)  desv (s)  n      S      E
+    1       1375.5      53.9  2   1.00   1.00
+    2       1263.7      15.7  2   1.09   0.54
+    4        819.4      79.9  2   1.68   0.42
+    8        596.9       5.4  2   2.30   0.29
+   12        621.6      27.8  2   2.21   0.18
+   16        901.0      23.4  2   1.53   0.10
+   24       1081.8      49.4  2   1.27   0.05
+
+MPI por nucleo fisico (c = max(1, p/2)):
+  p= 1  c= 1  S= 1.00  E_fisica = S/c = 1.00
+  p= 2  c= 1  S= 1.06  E_fisica = S/c = 1.06
+  p= 4  c= 2  S= 1.92  E_fisica = S/c = 0.96
+  p= 8  c= 4  S= 3.20  E_fisica = S/c = 0.80
+  p=12  c= 6  S= 4.14  E_fisica = S/c = 0.69
+  p=16  c= 8  S= 4.06  E_fisica = S/c = 0.51
+  p=24  c=12  S= 5.58  E_fisica = S/c = 0.47
+  Amdahl contra nucleos fisicos (sin p=2): f = 0.101 -> S(inf) = 9.9
+
+======================================================================
+PARTE B.1 - Escalamiento debil
+======================================================================
+    p    t (s)   desv    Ew  mem/proceso (MB)  mem total (GB)
+    1     1226     68  1.00               456             0.4
+    4     2534    440  0.48               740             2.9
+   12     2400    182  0.51              1490            17.5
+   24     2629    107  0.47              2626            61.5
+
+======================================================================
+PARTE B.2 - Hibrido, 24 CPUs
+======================================================================
+   24x1  t =   213.2 ±  11.0 s   mem/proceso =   114 MB   mem total ≈  2.68 GB
+   12x2  t =   226.5 ±  22.7 s   mem/proceso =   126 MB   mem total ≈  1.48 GB
+    8x3  t =   229.7 ±   9.1 s   mem/proceso =   144 MB   mem total ≈  1.12 GB
+    6x4  t =   212.2 ±   3.6 s   mem/proceso =   165 MB   mem total ≈  0.97 GB
+    4x6  t =   235.8 ±   5.0 s   mem/proceso =   198 MB   mem total ≈  0.77 GB
+   2x12  t =   362.8 ±   3.7 s   mem/proceso =   306 MB   mem total ≈  0.60 GB
+   1x24  t =  1213.8 ± 238.5 s   mem/proceso =   509 MB   mem total ≈  0.50 GB
+  Combinacion mas rapida: 6x4
+
+======================================================================
+PARTE C.1 - Reproducibilidad (energia total, MPI)
+======================================================================
+  p= 1  E = -24.90813089 eV  dE = +0.0e+00 eV  |dE|/(|E1| eps) = 0.00e+00  iteraciones = 27  <- pedido en C.1
+  p= 2  E = -24.90813090 eV  dE = -1.0e-08 eV  |dE|/(|E1| eps) = 1.81e+06  iteraciones = 27
+  p= 4  E = -24.90813090 eV  dE = -1.0e-08 eV  |dE|/(|E1| eps) = 1.81e+06  iteraciones = 27  <- pedido en C.1
+  p= 8  E = -24.90813091 eV  dE = -2.0e-08 eV  |dE|/(|E1| eps) = 3.62e+06  iteraciones = 27
+  p=12  E = -24.90813096 eV  dE = -7.0e-08 eV  |dE|/(|E1| eps) = 1.27e+07  iteraciones = 26
+  p=16  E = -24.90813086 eV  dE = +3.0e-08 eV  |dE|/(|E1| eps) = 5.42e+06  iteraciones = 26  <- pedido en C.1
+  p=24  E = -24.90813075 eV  dE = +1.4e-07 eV  |dE|/(|E1| eps) = 2.53e+07  iteraciones = 25  <- pedido en C.1
+  Resolucion de salida de VASP (1e-8 eV) = 1.81e+06 eps_mach relativos
+  OpenMP (V2): valores distintos de energia entre todos los p = 1
+
+======================================================================
+PARTE C.2 - Precision vs costo
+======================================================================
+  ENCUT (eV)  t (s)   |E - E(700)| (meV/atomo)
+        350     926      4.438
+        400    1065      0.953
+        450    1066      1.060
+        500    1378      1.709
+        550    1231      1.453
+        600    1266      0.888
+        700    2941      0.000
+  Malla k     t (s)   |E - E(12x12)| (meV/atomo)
+   6x6 x1      1145     0.0065
+   9x9 x1      1693     0.0026
+  12x12x1      3133     0.0000
+
+Repeticiones descartadas como atipicas (> 1.5 x mediana):
+  parteA_mpi p4: 1331.8 s
+
+Figuras en /home/claude/examen/analisis/figuras
+Tablas en /home/claude/examen/analisis/tablas

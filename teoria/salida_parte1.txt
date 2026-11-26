@@ -1,0 +1,16 @@
+Problema 1 - Amdahl y Gustafson con f = 0.05 (f = fraccion serial)
+  S_Amdahl(24)    = 1/(0.05 + 0.95/24) = 11.1628
+  S_Amdahl(inf)   = 1/f = 20.0
+  E_Amdahl(24)    = 0.4651
+  S_Gustafson(24) = 24 - 0.05*23 = 22.8500
+
+Problema 3 - Speedup, eficiencia y fraccion serial efectiva
+    p  t (s)       S      E  f(p) despejada
+    1    100   1.000  1.000             nan
+    4     30   3.333  0.833          0.0667
+   16     11   9.091  0.568          0.0507
+   24      9  11.111  0.463          0.0504
+  E < 0.5 a partir de p = 24
+  f efectiva (minimos cuadrados, 1/S - 1/p = f(1 - 1/p)) = 0.0544
+  -> S maximo de Amdahl = 1/f = 18.4
+  Modelo ajustado: E(p) < 0.5 desde p = 20

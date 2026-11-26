@@ -1,0 +1,474 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[english]{babel}
+\addto\captionsenglish{\renewcommand{\tablename}{Tabla}\renewcommand{\figurename}{Figura}\renewcommand{\abstractname}{Resumen}}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\sisetup{output-decimal-marker={.}, group-separator={\,}}
+\graphicspath{{figuras/}{../analisis/figuras/}}
+\lstset{basicstyle=\ttfamily\footnotesize, breaklines=true, frame=single,
+        backgroundcolor=\color{gray!8}, columns=fullflexible}
+\captionsetup{font=small}
+\hypersetup{colorlinks=true, linkcolor=blue!50!black, urlcolor=blue!50!black}
+
+\title{\textbf{Benchmarking de paralelismo de VASP en Granado-HPC}\\[2pt]
+\large Examen final --- Introducción a la Computación Científica}
+\author{Nicole Carolina Espinel Angulo\\ Universidad del Norte --- Maestría en Física Aplicada}
+\date{26 de noviembre de 2026}
+
+\begin{document}
+\maketitle
+\sloppy
+
+\begin{abstract}
+Se caracterizó el paralelismo de VASP~6.3.0 en Granado-HPC usando como caso base un
+cálculo SCF con espín polarizado (PBE+U) de la monocapa altermagnética Fe$_2$Br$_2$O
+($t_1 \approx 23$~min en una CPU). Con MPI se alcanza una aceleración de 5.6 con 24 CPUs;
+con OpenMP puro el máximo es 2.3 con 8 hilos, y más hilos empeoran el tiempo. Como
+Slurm entrega cada núcleo físico con sus dos hilos de \emph{hyperthreading}, 24 CPUs son
+12 núcleos físicos: medido contra núcleos físicos, MPI sigue la ley de Amdahl con una
+fracción serial $f\approx0.10$. Con 24 CPUs, la configuración híbrida 6~MPI~$\times$~4~OpenMP
+es tan rápida como MPI puro ($212\pm4$~s) y usa un 64\,\% menos de memoria. Se
+diagnosticó y documentó un problema de hilos anidados en OpenBLAS (corregido en el
+módulo V2) y un problema de afinidad de \texttt{mpirun} con las CPUs asignadas por
+Slurm. El estudio consumió 151~h-núcleo de benchmarking.
+\end{abstract}
+
+%======================================================================
+\section{Parte I: modelos y métricas de paralelismo}
+%======================================================================
+Los cálculos se verifican con \texttt{teoria/parte1.py}.
+
+\subsection*{Problema 1. Leyes de Amdahl y Gustafson}
+\textbf{(a) Deducción.} Sea $T_1$ el tiempo en un procesador y $f$ la fracción serial.
+El tiempo se divide en una parte serial, $fT_1$, y una paralelizable, $(1-f)T_1$.
+Con $p$ procesadores, en el caso ideal (reparto perfecto y sin comunicación) solo se
+acelera la segunda:
+\begin{equation}
+T_p = fT_1 + \frac{(1-f)T_1}{p}
+\quad\Longrightarrow\quad
+S(p)=\frac{T_1}{T_p}=\frac{1}{f+\frac{1-f}{p}},
+\qquad
+\lim_{p\to\infty}S(p)=\frac{1}{f}.
+\end{equation}
+
+\textbf{(b) Con $f=0.05$:} $S(24)=1/(0.05+0.95/24)=1/0.08958=\mathbf{11.16}$
+(eficiencia $0.47$) y $S(\infty)=1/0.05=\mathbf{20}$. Un 5\,\% de código serial basta
+para desperdiciar más de la mitad de 24 núcleos.
+
+\textbf{(c) Gustafson.} Si el tamaño del problema crece con $p$ de modo que el tiempo
+en $p$ procesadores se mantiene, y se normaliza ese tiempo a $f+(1-f)=1$, el mismo
+trabajo en un procesador tardaría $f+(1-f)p$. El speedup escalado es
+\begin{equation}
+S_G(p)=f+(1-f)p = p-f(p-1), \qquad S_G(24)=24-0.05\cdot23=22.85 .
+\end{equation}
+Es más optimista porque la parte paralela crece con $p$ mientras la serial no, así que
+su peso relativo disminuye. En Amdahl, en cambio, el problema es fijo, la parte
+paralela se encoge al repartirse y la serial termina dominando. La $f$ de Gustafson se
+mide en la corrida paralela, y la de Amdahl en la serial.
+
+\textbf{(d)} Amdahl describe el \textbf{escalamiento fuerte} (tamaño fijo); Gustafson,
+el \textbf{escalamiento débil} (el tamaño crece con $p$).
+
+\subsection*{Problema 2. Memoria compartida y memoria distribuida}
+\textbf{(a)} En \textbf{OpenMP} un único proceso lanza varios hilos que comparten el
+espacio de memoria: variables y arreglos son comunes salvo los declarados
+\texttt{private}, y cada hilo solo tiene su pila y sus variables privadas. La
+comunicación es implícita, al leer y escribir la misma memoria, y el riesgo son las
+condiciones de carrera. En \textbf{MPI} cada proceso tiene su propia memoria privada y
+nada se comparte; los datos se intercambian con mensajes explícitos
+(\texttt{MPI\_Send/Recv}, colectivas), y el riesgo son los interbloqueos.
+
+\textbf{(b)} Un nodo de Granado tiene 2 sockets $\times$ 18 núcleos = 36 núcleos físicos
+(72 hilos con \emph{hyperthreading}). El límite natural de OpenMP es \textbf{un nodo}, es
+decir \textbf{36 hilos útiles}: los 72 hilos lógicos comparten las unidades de cómputo
+de 36 núcleos y aportan poco en cálculo numérico intensivo. Además, con 2 sockets la
+memoria es NUMA, y un proceso con hilos repartidos entre los dos sockets accede a
+memoria remota más lenta. En la práctica, la QOS de \texttt{phys\_fast}/\texttt{general}
+limita cada trabajo a 24 CPUs.
+
+\textbf{(c)} OpenMP necesita un espacio de direcciones común, que solo existe dentro de
+un nodo, porque cada nodo tiene su propia RAM. MPI no supone memoria compartida: los
+procesos pueden estar en nodos distintos y comunicarse por la red. Por eso escala a
+muchos nodos, a costa de la latencia y el ancho de banda de los mensajes.
+
+\subsection*{Problema 3. Speedup, eficiencia y fracción serial efectiva}
+Con $S(p)=t(1)/t(p)$ y $E(p)=S(p)/p$:
+\begin{table}[H]\centering\small
+\begin{tabular}{rrrrr}\toprule
+$p$ & $t(p)$ [s] & $S(p)$ & $E(p)$ & $f$ despejada de Amdahl\\\midrule
+1 & 100 & 1.000 & 1.000 & --- \\
+4 & 30 & 3.333 & 0.833 & 0.0667\\
+16 & 11 & 9.091 & 0.568 & 0.0507\\
+24 & 9 & 11.111 & \textbf{0.463} & 0.0504\\\bottomrule
+\end{tabular}
+\end{table}
+\noindent La eficiencia cae por debajo de 0.5 entre $p=16$ y $p=24$: el primer valor
+medido con $E<0.5$ es $\mathbf{p=24}$. Para estimar $f$ se linealiza Amdahl,
+$1/S-1/p=f\,(1-1/p)$, y se ajusta por mínimos cuadrados una recta por el origen:
+$\mathbf{f\approx0.054}$, lo que implica $S_{\max}=1/f\approx18$. Con este modelo,
+$E<0.5$ desde $p\approx20$.
+
+\textbf{Orden de las reducciones (para C.1).} En punto flotante, $(a+b)+c\neq a+(b+c)$.
+Una reducción paralela suma parciales en un orden que depende de $p$, así que el
+resultado puede cambiar en el último dígito sin que el código esté mal. En doble
+precisión, $\varepsilon_{\text{mach}}=2^{-52}\approx2.22\times10^{-16}$.
+
+%======================================================================
+\section{Metodología}
+%======================================================================
+\subsection{Sistema físico y caso base (Tarea 0)}
+Ruta A (DFT con VASP). El sistema es la monocapa de Fe$_2$Br$_2$O (P4/mmm, red de Lieb
+Fe--O con los Br por encima y por debajo), en la configuración AFM en damero, con
+parámetros de arXiv:2510.12748. La geometría se construyó con el parámetro de red
+reportado, sin relajar posiciones internas: para un benchmark solo importa que todas
+las corridas sean idénticas. La malla k se eligió calibrando tres mallas en una CPU
+(6×6: 19~min; 9×9: 28~min; 12×12: 52~min).
+
+\begin{table}[H]\centering\small
+\caption{Caso base (entradas versionadas en \texttt{entradas/}).}
+\begin{tabular}{ll}\toprule
+Átomos & 5 (2 Fe, 2 Br, 1 O); $a=4.067$~Å, $c=23.5$~Å (20~Å de vacío)\\
+Hamiltoniano & PBE+U (Dudarev, $U_{\text{Fe-}d}=4$~eV), \texttt{ISPIN=2}, \texttt{MAGMOM = 4 -4 3*0}\\
+Base & \texttt{ENCUT} = 500~eV, \texttt{PREC=Accurate}\\
+Puntos k & Malla $\Gamma$ 6×6×1 $\rightarrow$ 10 puntos irreducibles\\
+Bandas & \texttt{NBANDS=24} (fijado; divisible entre 1, 2, 4, 8, 12 y 24)\\
+Tipo & SCF estático (\texttt{NSW=0}), \texttt{EDIFF}=$10^{-6}$~eV, \texttt{NCORE=1}, \texttt{KPAR=1}\\
+Costo & $t_1=1378\pm6$~s (23~min) en 1 CPU; memoria $\approx 0.46$~GB\\
+Software & VASP~6.3.0: \texttt{vasp/6.3.0-gnu9-openmp} (MPI) y \texttt{...-openmpV2} (OpenMP)\\
+POTCAR & PAW\_PBE Fe 06Sep2000, Br 06Sep2000, O 08Apr2002\\\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ejecución en Granado}
+Todos los cálculos se lanzaron con \texttt{sbatch} en \texttt{phys\_fast} o
+\texttt{phys\_general} (los mismos nodos), con la reserva de grupo \texttt{halzate\_10}
+(granado-compute-16 y 17). El tiempo de pared se midió con el \texttt{time} de bash y se
+contrastó con el \texttt{Elapsed time} del OUTCAR. Cada punto tiene 3 repeticiones (A.1)
+o 2 (A.2, B, por presupuesto); se reporta la media $\pm$ la desviación estándar, y la
+incertidumbre de $S$ y $E$ se propaga desde los tiempos. Se descartó una repetición que
+tardó más de 1.5 veces la mediana de su caso (MPI $p=4$, r3: 1332~s), atribuible a
+contención en el nodo. Se usaron dos ``filas'' con
+\texttt{--dependency=singleton}, para no tener más de dos trabajos propios
+simultáneos (el usuario tiene \texttt{MaxJobs = 5}).
+
+\textbf{Lanzamiento.} Con \texttt{srun} el binario falla (\emph{OMPI was not built with
+SLURM's PMI support}), así que se usó \texttt{mpirun -np \$SLURM\_NTASKS}, como en las
+prácticas del curso. En el modo MPI: \texttt{--ntasks=p --cpus-per-task=1},
+\texttt{OMP\_NUM\_THREADS=1}. En OpenMP: \texttt{--ntasks=1 --cpus-per-task=p}. En el
+híbrido: \texttt{--ntasks=N --cpus-per-task=T} con $N\times T=24$.
+
+\textbf{Hallazgo 1: hilos anidados de OpenBLAS.} Con el módulo original, OpenMP con 4
+hilos tardaba el doble que con 1, aunque \texttt{top} mostraba todos los hilos al
+100\,\%. El log contenía $3.8\times10^5$ avisos \emph{``OpenBLAS Warning: Detect
+OpenMP Loop''}: OpenBLAS lanzaba sus propios hilos dentro de los de VASP. Con
+\texttt{OPENBLAS\_NUM\_THREADS=1} y luego con el módulo V2 (OpenBLAS recompilado), el
+problema desaparece (Fig.~\ref{fig:diag}). Todos los resultados de OpenMP e híbrido
+reportados usan el módulo V2 y la configuración recomendada por el docente
+(\texttt{OMP\_STACKSIZE=512m}, \texttt{OMP\_PROC\_BIND=close}, \texttt{OMP\_PLACES},
+\texttt{OMP\_NESTED=FALSE}, \texttt{ulimit -s unlimited}).
+
+\textbf{Hallazgo 2: afinidad.} Slurm asigna a cada trabajo CPUs concretas
+(\texttt{Cpus\_allowed\_list}). Con \texttt{mpirun} sin opciones, \texttt{taskset} mostró
+procesos de trabajos distintos ligados al mismo núcleo (\texttt{0,36}, $\sim$38\,\% de CPU
+cada uno). Con \texttt{--map-by slot:PE=4 --bind-to core}, \texttt{--report-bindings}
+mostró el amarre a los núcleos 0--3 cuando Slurm había asignado los núcleos 2 y 15
+(\texttt{datos/evidencia\_bind\_to\_core.txt}). Por eso se lanzó con
+\texttt{mpirun --bind-to none} y un amarrador propio (\texttt{slurm/bind.sh}). Este
+script lee \texttt{Cpus\_allowed\_list}, ordena las CPUs por núcleo físico (cada núcleo
+seguido de su hilo gemelo) y le asigna a cada rango MPI un bloque contiguo de
+\texttt{OMP\_NUM\_THREADS} CPUs mediante \texttt{taskset} y \texttt{OMP\_PLACES}. La
+asignación se registra en \texttt{afinidad.log}; por ejemplo, en el híbrido 4×6:
+rango~0 $\rightarrow$ CPUs 12,48,13,49,14,50; rango~1 $\rightarrow$ 15--17 (socket~0);
+rangos 2 y 3 $\rightarrow$ 30--35 (socket~1).
+
+\textbf{Hallazgo 3: hyperthreading.} Slurm cuenta como CPU cada hilo lógico, pero
+entrega núcleos completos: un trabajo de 1 CPU recibe \texttt{1,37} y uno de 8 CPUs
+recibe \texttt{18-21,54-57}. Así, \textbf{$p$ CPUs equivalen a $\max(1,p/2)$ núcleos
+físicos}, y $p=1$ y $p=2$ usan el mismo núcleo.
+
+%======================================================================
+\section{Resultados y discusión}
+%======================================================================
+\subsection{Parte A: escalamiento fuerte}
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{A_speedup_eficiencia.png}
+\caption{Aceleración y eficiencia de MPI (A.1, 3 repeticiones) y OpenMP (A.2, módulo
+V2, 2 repeticiones). Línea punteada: ajuste de Amdahl.}
+\label{fig:A}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\caption{Tiempos medios (s) y aceleración. Fuente: \texttt{analisis/tablas/parteA\_escalamiento\_fuerte.csv}.}
+\begin{tabular}{r rr rr}\toprule
+& \multicolumn{2}{c}{MPI} & \multicolumn{2}{c}{OpenMP (V2)}\\\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$p$ & $t$ & $S$ & $t$ & $S$\\\midrule
+1 & $1378\pm6$ & 1.00 & $1376\pm54$ & 1.00\\
+2 & $1296\pm169$ & 1.06 & $1264\pm16$ & 1.09\\
+4 & $717\pm41$ & 1.92 & $819\pm80$ & 1.68\\
+8 & $431\pm8$ & 3.20 & $\mathbf{597\pm5}$ & \textbf{2.30}\\
+12 & $333\pm55$ & 4.14 & $622\pm28$ & 2.21\\
+16 & $340\pm55$ & 4.06 & $901\pm23$ & 1.53\\
+24 & $\mathbf{247\pm32}$ & \textbf{5.58} & $1082\pm49$ & 1.27\\\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{MPI.} Contra las CPUs de Slurm, el ajuste de Amdahl da $f=0.25$ y describe mal la
+curva. La razón principal es el hyperthreading: $p=2$ casi no acelera ($S=1.06$),
+porque usa el mismo núcleo físico que $p=1$. Medido contra núcleos físicos
+(Fig.~\ref{fig:fis}), la eficiencia es 0.96 (2 núcleos), 0.80 (4), 0.69 (6) y 0.47 (12),
+y el ajuste de Amdahl es muy bueno, con $\mathbf{f\approx0.10}$ ($S_{\max}\approx10$).
+El punto $p=16$ no mejora respecto a $p=12$ por \textbf{balanceo de carga}: con 16
+procesos VASP sube \texttt{NBANDS} de 24 a 32 para repartir las bandas por igual, un
+33\,\% más de trabajo. La caída restante de eficiencia se debe a la comunicación:
+con solo 24 bandas y 10 puntos k, cada proceso tiene muy poco trabajo frente a las
+FFT distribuidas y las colectivas (relación superficie/volumen desfavorable). La
+dispersión en $p=2$ y $p=12$--$24$ refleja la contención con otros trabajos en el nodo.
+
+\textbf{OpenMP.} El tiempo baja hasta 8 hilos ($S=2.3$) y luego \emph{empeora}: con 24
+hilos, $S=1.27$ y $E=0.05$. En VASP~6, OpenMP solo paraleliza las FFT 3D y los productos
+dentro de una misma banda. Con una celda tan pequeña hay muy pocas ondas planas por
+banda, así que repartir una FFT diminuta entre muchos hilos genera más sincronización
+que trabajo útil. A esto se suma el hyperthreading (dos hilos por núcleo) y, por encima
+de 18 núcleos, el cruce entre sockets NUMA. El ajuste de Amdahl ($f=0.56$) no captura
+el aumento del tiempo, porque Amdahl no modela un sobrecosto que crece con $p$.
+
+\begin{figure}[H]\centering
+\begin{minipage}{0.49\textwidth}\centering
+\includegraphics[width=\textwidth]{A3_nucleos_fisicos.png}
+\caption{MPI contra núcleos físicos ($p/2$).}\label{fig:fis}
+\end{minipage}\hfill
+\begin{minipage}{0.49\textwidth}\centering
+\includegraphics[width=\textwidth]{A2_diagnostico_openmp.png}
+\caption{OpenMP: módulo original, con \texttt{OPENBLAS\_NUM\_THREADS=1} y con el módulo V2.}\label{fig:diag}
+\end{minipage}
+\end{figure}
+
+\subsection{Parte B.1: escalamiento débil}
+El problema crece con $p$: malla $4\times4p\times1$ sin simetría (\texttt{ISYM=0}), de
+modo que el número de puntos k es proporcional a $p$ (10, 34, $\sim$100 y $\sim$200
+puntos k irreducibles), y \texttt{KPAR}$\,=p$ asigna la misma cantidad de puntos k a cada
+proceso.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{B1_escalamiento_debil.png}
+\caption{Eficiencia débil $E_w=t(1)/t(p)$ y memoria total estimada (máximo por proceso $\times\,p$).}
+\end{figure}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{rrrrr}\toprule
+$p$ & $t$ [s] & $E_w$ & Memoria/proceso [MB] & Memoria total est. [GB]\\\midrule
+1 & $1226\pm68$ & 1.00 & 456 & 0.4\\
+4 & $2534\pm440$ & 0.48 & 740 & 2.9\\
+12 & $2400\pm182$ & 0.51 & 1490 & 17.5\\
+24 & $2629\pm107$ & 0.47 & 2626 & \textbf{61.5}\\\bottomrule
+\end{tabular}
+\end{table}
+\noindent $E_w$ cae a $\sim$0.5 al pasar de $p=1$ a $p=4$ y después \emph{se mantiene}
+constante. La caída inicial se explica casi por completo por el hyperthreading: con
+$p\geq2$ cada proceso comparte su núcleo físico con otro, y rinde cerca de la mitad.
+La estabilidad desde $p=4$ hasta 24 indica que el paralelismo por puntos k casi no
+requiere comunicación, como se espera de \texttt{KPAR}. \textbf{Memoria:} con
+\texttt{KPAR}, cada grupo de puntos k replica densidades, proyectores y arreglos de la
+celda, y la memoria por proceso crece con el número total de puntos k. La memoria total
+estimada crece casi como $p^2$ y con $p=24$ llega a $\sim$61.5~GB, justo en el límite de
+la QOS (62\,600~MB). Un paso más de escalamiento débil no cabría en un trabajo de
+\texttt{phys\_fast}/\texttt{general}.
+
+\subsection{Parte B.2: paralelismo híbrido con 24 CPUs}
+\begin{figure}[H]\centering
+\includegraphics[width=0.75\textwidth]{B2_hibrido.png}
+\caption{Tiempo por combinación $N_{\text{MPI}}\times N_{\text{OMP}}$ (módulo V2, 2 repeticiones).}
+\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{lrrr}\toprule
+$N_{\text{MPI}}\times N_{\text{OMP}}$ & $t$ [s] & Memoria/proceso [MB] & Memoria total est. [GB]\\\midrule
+24×1 & $213\pm11$ & 114 & 2.68\\
+12×2 & $227\pm23$ & 126 & 1.48\\
+8×3 & $230\pm9$ & 144 & 1.12\\
+\textbf{6×4} & $\mathbf{212\pm4}$ & 165 & \textbf{0.97}\\
+4×6 & $236\pm5$ & 198 & 0.77\\
+2×12 & $363\pm4$ & 306 & 0.60\\
+1×24 & $1214\pm239$ & 509 & 0.50\\\bottomrule
+\end{tabular}
+\end{table}
+\noindent \textbf{Óptimo: 6×4}, estadísticamente empatado con MPI puro (24×1), pero con
+un \textbf{64\,\% menos de memoria} y menor dispersión. Desde 24×1 hasta 4×6 el tiempo
+apenas cambia: pocos hilos por proceso (2--6) son eficientes, porque cada proceso
+trabaja sobre un bloque de bandas y los hilos comparten caché dentro de un mismo
+núcleo o socket. Con 12 o 24 hilos domina la ineficiencia de OpenMP vista en A.2. La
+afinidad se verificó en \texttt{afinidad.log}: en 6×4 y 4×6 cada rango queda en un
+bloque contiguo de núcleos de un solo socket.
+
+\subsection{Parte B.3: topología NUMA}
+Cada nodo tiene 2 sockets (núcleos 0--17 y 18--35, con sus gemelos 36--53 y 54--71),
+cada uno con su propio banco de memoria. Un hilo que accede a memoria del otro socket
+paga más latencia y comparte el enlace entre sockets. Por eso el óptimo híbrido
+depende de la topología: conviene que \textbf{cada proceso MPI quede dentro de un socket}
+y que sus hilos compartan la memoria local. Con $T\le6$ hilos y bloques contiguos, esto
+se cumple. Por ejemplo, en el trabajo 4×6 Slurm asignó CPUs de los dos sockets
+(12--17 y 30--35), pero \texttt{bind.sh} dejó los rangos 0--1 en el socket~0 y los 2--3
+en el socket~1, sin partir ninguno. Si un proceso con muchos hilos (por ejemplo 1×24 o
+2×12) abarca los dos sockets, la mitad de sus hilos accede a memoria remota (la
+política \emph{first-touch} ubica los datos donde los escribe el hilo maestro) y las
+barreras de sincronización cruzan el enlace entre sockets. Esto contribuye a que 1×24
+sea el caso más lento y más variable ($\pm239$~s).
+
+\subsection{Parte C.1: reproducibilidad numérica}
+\begin{table}[H]\centering\small
+\begin{tabular}{rrrrr}\toprule
+$p$ (MPI) & $E$ [eV] & $\Delta E$ vs $p=1$ [eV] & $|\Delta E|/(|E_1|\,\varepsilon_{\text{mach}})$ & Iteraciones SCF\\\midrule
+1 & $-24.90813089$ & 0 & 0 & 27\\
+4 & $-24.90813090$ & $-1.0\times10^{-8}$ & $1.8\times10^{6}$ & 27\\
+16 & $-24.90813086$ & $+3.0\times10^{-8}$ & $5.4\times10^{6}$ & 26\\
+24 & $-24.90813075$ & $+1.4\times10^{-7}$ & $2.5\times10^{7}$ & 25\\\bottomrule
+\end{tabular}
+\end{table}
+\noindent Las diferencias son de $10^{-8}$--$10^{-7}$~eV, es decir $10^{6}$--$10^{7}$
+veces $\varepsilon_{\text{mach}}$ relativo. Están por debajo de \texttt{EDIFF}$=10^{-6}$~eV,
+así que el resultado físico es el mismo. El orden de las reducciones
+(\texttt{MPI\_Allreduce}) solo introduce errores de $\sim\varepsilon_{\text{mach}}$ por
+operación, pero el SCF es un proceso iterativo que \emph{amplifica} esas perturbaciones:
+cambian el camino de convergencia y el número de iteraciones (25--27), y el cálculo se
+detiene en un punto distinto dentro de la tolerancia \texttt{EDIFF}. Además, con $p=16$
+cambia \texttt{NBANDS}. La resolución de salida de VASP ($10^{-8}$~eV
+$\approx1.8\times10^6\,\varepsilon_{\text{mach}}$) impide ver diferencias menores. Con
+OpenMP la energía fue idéntica, hasta el último dígito impreso, para todos los números
+de hilos: la reducción entre hilos no cambió el camino del SCF.
+
+\subsection{Parte C.2: precisión frente a costo}
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{C2_precision_costo.png}
+\caption{Error de la energía total frente al tiempo en una CPU: \texttt{ENCUT} (referencia 700~eV) y malla k (referencia 12×12×1).}
+\end{figure}
+\noindent \textbf{Malla k:} el error ya es despreciable con 6×6 (0.007~meV/átomo), lo
+esperado en un aislante (gap PBE de 2.8~eV). Pasar a 9×9 cuesta un 48\,\% más y casi no
+mejora. \textbf{ENCUT:} el error cae de 4.4~meV/átomo (350~eV) a 0.95~meV/átomo con
+\textbf{400~eV}, y por encima se estanca en 0.9--1.7~meV/átomo mientras el costo sigue
+subiendo (700~eV cuesta 2.1 veces más que 500~eV). Ese es el punto de
+\textbf{rendimientos decrecientes}. El error no es monótono, porque por debajo de
+$\sim$1.3$\times$\texttt{ENMAX} del O (400~eV) la base PAW no está convergida. VASP se compiló solo en doble precisión, así que no fue posible comparar
+con precisión simple.
+
+%======================================================================
+\section{Parte D.1: recomendación técnica}
+%======================================================================
+\noindent\textit{Para: compañeros del grupo de materiales 2D que calculen celdas pequeñas de Fe$_2X_2$O con VASP en Granado.}
+
+\begin{enumerate}
+\item \textbf{Módulo y entorno.} Usa \texttt{vasp/6.3.0-gnu9-openmpV2} y exporta siempre
+\texttt{OPENBLAS\_NUM\_THREADS=1}; sin esa variable, OpenMP puede ir más lento que con un
+solo hilo. Lanza con \texttt{mpirun -np \$SLURM\_NTASKS}, porque \texttt{srun} no funciona
+con este OpenMPI. Revisa la afinidad: \texttt{--bind-to core} puede amarrar procesos
+fuera de las CPUs que asignó Slurm. Usa \texttt{--bind-to none} y un amarrador que lea
+\texttt{Cpus\_allowed\_list}, como \texttt{bind.sh}, y verifica con \texttt{htop}.
+\item \textbf{Partición.} \texttt{phys\_fast}: un SCF de este tamaño dura minutos y cabe
+de sobra en 5~h. La cola de \texttt{phys\_fast} es la más corta. Con la reserva del grupo
+(\texttt{halzate\_10}) la espera fue nula; sin ella, la primera noche los nodos estaban
+reservados u ocupados (espera de horas). Recuerda que cada usuario tiene un límite de Jobs.
+\item \textbf{Si haces muchos cálculos (barridos, convergencias):} usa
+\texttt{--ntasks=8 --cpus-per-task=1} (8 procesos MPI, es decir 4 núcleos físicos):
+431~s y \textbf{0.96~h-núcleo por cálculo}, con eficiencia de 0.80 por núcleo físico.
+Con 24 CPUs el cálculo cuesta 1.4--1.6~h-núcleo, casi el doble por el mismo resultado.
+\item \textbf{Si necesitas un solo cálculo lo más rápido posible:} 24 CPUs como
+\textbf{6 MPI $\times$ 4 OpenMP} (\texttt{--ntasks=6 --cpus-per-task=4}): 212~s,
+1.4~h-núcleo y la menor memoria entre las configuraciones rápidas (1~GB). No uses
+OpenMP puro con más de 8 hilos.
+\item \textbf{Parámetros de VASP.} \texttt{NCORE=1} con OpenMP; fija \texttt{NBANDS} en
+un múltiplo del número de procesos (por ejemplo 24) para evitar el salto de 24 a 32
+bandas que anula la ganancia en $p=16$. Si hay muchos puntos k (celdas pequeñas, mallas
+densas, sin simetría), usa \texttt{KPAR} igual al número de grupos de procesos: escala
+con eficiencia estable, pero vigila la memoria, que crece casi como $p^2$. Para
+barridos exploratorios basta \texttt{ENCUT}$=400$~eV y una malla 6×6×1 (error $<1$~meV/átomo).
+\end{enumerate}
+
+%======================================================================
+\section{Parte D.2: limitaciones}
+%======================================================================
+\begin{itemize}
+\item \textbf{Tamaño del sistema:} 5 átomos y 24 bandas. El trabajo por proceso es
+mínimo, y las conclusiones (sobre todo la mala escala de OpenMP) no se trasladan a
+supercélulas grandes, donde las FFT son mayores y OpenMP rinde mejor.
+\item \textbf{Repeticiones:} 3 (A.1) y 2 (A.2, B), por presupuesto y plazo. La
+desviación estándar con 2 datos es poco robusta, y se descartó un valor atípico.
+\item \textbf{Variabilidad entre nodos y carga del cluster:} los trabajos compartieron
+nodo (16 y 17) con otros usuarios y con hasta 4 trabajos propios, lo que explica
+dispersiones de hasta el 25\,\% (MPI $p=2,12$). No se usaron nodos exclusivos.
+\item \textbf{Hyperthreading:} Slurm entrega $p$ CPUs como $p/2$ núcleos físicos, lo que
+mezcla el efecto del paralelismo con el de compartir núcleo. Se corrigió en el análisis
+(Fig.~\ref{fig:fis}), pero no se midió con \texttt{--hint=nomultithread}.
+\item \textbf{Geometría sin relajar} y energías absolutas no convergidas en
+\texttt{ENCUT}: no afectan el benchmark, pero sí cualquier uso físico de las energías.
+\item \textbf{Módulos:} A.1, B.1 y C.2 se corrieron con el módulo original (solo MPI,
+sin hilos de OpenBLAS); A.2 y B.2, con V2.
+\end{itemize}
+
+\textbf{Sistema 10 veces mayor que no cabe en un nodo.} El costo de DFT crece como
+$N^3$ y la memoria como $N^2$, así que un sistema de $\sim$50 átomos necesitaría
+$\sim$100 veces más memoria por punto k. La conclusión cambiaría así: (i) OpenMP solo
+no sirve, porque no sale del nodo, y hace falta \textbf{MPI entre nodos}, en particiones
+que lo permitan (\texttt{phys\_lmemo}, hasta 216 CPUs y 930~GB) y no en
+\texttt{phys\_fast}, limitada a 24 CPUs y 62~GB; (ii) el \textbf{híbrido} se vuelve la
+mejor opción: un proceso MPI por socket con 18 hilos reduce la memoria duplicada y los
+mensajes entre nodos, y con FFT grandes OpenMP sí escala; (iii) con más átomos habría
+muchas más bandas, así que la paralelización por bandas (\texttt{NCORE} > 1 en MPI)
+escalaría mejor, mientras \texttt{KPAR} perdería importancia (menos puntos k y más
+memoria por grupo); (iv) la comunicación entre nodos haría crecer la fracción serial
+efectiva, así que habría que repetir el estudio de escalamiento antes de producción.
+
+%======================================================================
+\section{Consumo de cómputo}
+%======================================================================
+Fuente: \texttt{datos/sacct\_consumo.txt} (comando \texttt{sacct} del enunciado), con la
+clasificación de cada JobID.
+\begin{table}[H]\centering\small
+\begin{tabular}{p{9.5cm}rr}\toprule
+Categoría & Trabajos & h-núcleo\\\midrule
+A.1 MPI (21 corridas) & 21 & 22.1\\
+A.2 OpenMP, módulo V2 (14) & 14 & 33.3\\
+B.1 débil (8) & 8 & 57.4\\
+B.2 híbrido, módulo V2 (14) & 14 & 36.0\\
+C.2 \texttt{ENCUT} (6) & 6 & 2.4\\\midrule
+\textbf{Total benchmarking} & \textbf{63} & \textbf{151.2} de 250\\\midrule
+Pruebas y diagnóstico (calibración, OpenMP con OpenBLAS defectuoso, pruebas de afinidad) & 57 & 131.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent Por indicación del docente, las pruebas y el barrido OpenMP afectado por el
+módulo defectuoso no cuentan en el presupuesto. Los trabajos de investigación propios
+que aparecen en el mismo registro (\texttt{221\_FM\_*}, \texttt{prueba}) no pertenecen al
+examen.
+
+%======================================================================
+\section{Conclusiones}
+%======================================================================
+\begin{itemize}
+\item Para esta celda pequeña, \textbf{MPI escala mucho mejor que OpenMP} ($S=5.6$ vs.
+$2.3$). Contra núcleos físicos, MPI sigue Amdahl con $f\approx0.10$.
+\item En Granado, \textbf{$p$ CPUs de Slurm son $p/2$ núcleos físicos}; ignorarlo lleva a
+subestimar la eficiencia por un factor $\sim$2.
+\item El \textbf{híbrido 6×4} iguala al MPI puro en tiempo con un 64\,\% menos de
+memoria. Es la mejor opción cuando la memoria importa.
+\item Verificar el entorno fue tan importante como medir: los hilos anidados de
+OpenBLAS y una afinidad mal configurada habrían invalidado la Parte A sin
+\texttt{htop}, \texttt{taskset} y \texttt{--report-bindings}.
+\end{itemize}
+
+\noindent\textbf{Reproducibilidad.} El repositorio contiene las entradas
+(\texttt{entradas/}), todos los scripts de Slurm (\texttt{slurm/}), las salidas por
+corrida y el CSV crudo (\texttt{datos/resultados.csv}, generado por
+\texttt{analisis/recolectar.sh}) y el análisis (\texttt{analisis/analisis.py}, que
+regenera todas las figuras y tablas). El README indica el orden de ejecución, los
+módulos y las versiones de los POTCAR.
+
+\end{document}
