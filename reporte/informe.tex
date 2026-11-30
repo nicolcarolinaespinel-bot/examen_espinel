@@ -150,6 +150,32 @@ POTCAR & PAW\_PBE Fe 06Sep2000, Br 06Sep2000, O 08Apr2002\\\bottomrule
 \end{tabular}
 \end{table}
 
+\textbf{Elección de \texttt{NBANDS}.} El sistema tiene 36 electrones de valencia
+(Fe 8, Br 7 y O 6 por átomo, según los POTCAR), es decir 18 bandas ocupadas por canal
+de espín. Con \texttt{NBANDS=24} quedan 6 bandas vacías, margen suficiente para que el
+ciclo SCF converja con \texttt{ISMEAR=0}. El valor se fijó a mano por una razón de
+benchmarking: si no se indica, VASP calcula \texttt{NBANDS} por defecto y lo redondea
+hacia arriba hasta un múltiplo del número de procesos que reparten las bandas, de modo
+que el problema cambiaría con $p$ y el speedup compararía cálculos distintos. Con
+\texttt{NBANDS} fijo, todas las corridas resuelven el mismo problema. Además, 24 es
+divisible entre 1, 2, 4, 8, 12 y 24, así que el reparto de bandas es parejo en casi
+todos los $p$ medidos. La excepción es $p=16$ (24/16 = 1.5), donde VASP sube a 32
+bandas; su efecto se discute en la Parte~A.
+
+\textbf{Elección de \texttt{KPAR}.} En el caso base, y por tanto en las Partes A, B.2 y C,
+se usó \texttt{KPAR=1}: todos los procesos forman un solo grupo y MPI reparte las
+\emph{bandas} (con \texttt{NCORE=1}, cada banda la calcula un único proceso). Hubo tres
+motivos: (i) medir una sola estrategia de paralelización, para que el speedup de la
+Parte~A no mezcle el reparto de bandas con el de puntos k; (ii) la malla base tiene
+solo 10 puntos k irreducibles, así que \texttt{KPAR}$=p$ no es posible para $p>10$
+(VASP exige que \texttt{KPAR} divida al número de procesos y no supere el número de
+puntos k); y (iii) cada grupo de \texttt{KPAR} replica los datos de la celda, lo que
+multiplica la memoria. Solo en la Parte~B.1 se usó \texttt{KPAR}$\,=p$, cambiado en cada
+trabajo con \texttt{sed -i "s/KPAR.*/KPAR = \$P/" INCAR}. Junto con la malla
+$4\times4p\times1$ e \texttt{ISYM=0}, cada proceso queda con su propio grupo de
+$\sim$8--10 puntos k irreducibles, es decir, con un trabajo por proceso aproximadamente
+constante, que es lo que exige el escalamiento débil.
+
 \subsection{Ejecución en Granado}
 Todos los cálculos se lanzaron con \texttt{sbatch} en \texttt{phys\_fast} o
 \texttt{phys\_general} (los mismos nodos), con la reserva de grupo \texttt{halzate\_10}
